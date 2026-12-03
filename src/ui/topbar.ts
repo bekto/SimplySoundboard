@@ -31,6 +31,18 @@ export async function pickSounds(): Promise<void> {
   await importPaths(paths);
 }
 
+/** Asks for directories, then creates a card per audio file inside them. */
+export async function pickFolder(): Promise<void> {
+  let picked: string | string[] | null;
+  try {
+    picked = await open({ directory: true, multiple: true });
+  } catch (err) {
+    toast(String(err), "error");
+    return;
+  }
+  await importPaths(Array.isArray(picked) ? picked : picked ? [picked] : []);
+}
+
 /** Copies `paths` into the sound library, appends the new cards, reports the rest. */
 export async function importPaths(paths: string[]): Promise<void> {
   if (paths.length === 0) return;
@@ -46,6 +58,8 @@ export async function importPaths(paths: string[]): Promise<void> {
   if (result.added.length > 0) {
     set({ sounds: [...state.sounds, ...result.added] });
     toast(`Added ${result.added.length} sound${result.added.length === 1 ? "" : "s"}`);
+  } else if (result.rejected.length === 0) {
+    toast("No audio files found", "error");
   }
   if (result.rejected.length > 0) toast(`Skipped: ${result.rejected.join(", ")}`, "error");
 }
@@ -59,10 +73,12 @@ export function mountTopbar(): void {
   const routerText = document.getElementById("routerText") as HTMLElement;
   const search = document.getElementById("search") as HTMLInputElement;
   const addBtn = document.getElementById("addBtn") as HTMLButtonElement;
+  const addFolderBtn = document.getElementById("addFolderBtn") as HTMLButtonElement;
   const settingsBtn = document.getElementById("settingsBtn") as HTMLButtonElement;
 
   search.addEventListener("input", () => set({ query: search.value }));
   addBtn.addEventListener("click", () => void pickSounds());
+  addFolderBtn.addEventListener("click", () => void pickFolder());
   pill.addEventListener("click", openDrawer);
   settingsBtn.addEventListener("click", openDrawer);
 

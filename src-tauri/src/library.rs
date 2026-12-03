@@ -98,8 +98,36 @@ fn extension_of(path: &Path) -> Option<String> {
         .filter(|ext| ACCEPTED_EXTENSIONS.contains(&ext.as_str()))
 }
 
+/// Every acceptable audio file under `dir`, sorted, descending into subfolders.
+/// Symlinked folders are not followed, so a link cycle cannot loop forever.
+fn collect_audio_files(dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        log::warn!("Could not read {}", dir.display());
+        return;
+    };
+
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_audio_files(&path, out);
+        } else if extension_of(&path).is_some() {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+}
+
 /// Copies every acceptable file into `sounds_dir` and returns the cards to add.
 ///
+/// Directory inputs are expanded to the audio files they contain, recursively;
+/// junk inside a folder is skipped silently, junk picked as a file is rejected.
 /// Color assignment starts at `start_index`, so the palette keeps cycling across
 /// repeated imports. Unreadable/non-audio inputs land in `rejected` as file names.
 pub fn import_files(paths: &[String], sounds_dir: &Path, start_index: usize) -> ImportResult {
@@ -109,7 +137,17 @@ pub fn import_files(paths: &[String], sounds_dir: &Path, start_index: usize) -> 
         log::warn!("Could not create {}: {err}", sounds_dir.display());
     }
 
+    let mut expanded: Vec<String> = Vec::with_capacity(paths.len());
     for raw in paths {
+        let source = PathBuf::from(raw);
+        if source.is_dir() {
+            collect_audio_files(&source, &mut expanded);
+        } else {
+            expanded.push(raw.clone());
+        }
+    }
+
+    for raw in &expanded {
         let source = PathBuf::from(raw);
         let label = source
             .file_name()
@@ -329,6 +367,29 @@ mod tests {
             .collect();
         assert_eq!(files.len(), 3, "duplicate source files must not collide");
         assert_eq!(result.added[0].duration_ms, Some(100));
+    }
+
+    #[test]
+    fn import_expands_directories_recursively_and_skips_junk() {
+        let source = tempfile::tempdir().expect("source dir");
+        let dest = tempfile::tempdir().expect("dest dir");
+
+        write_wav(&source.path().join("b loop.wav"), 800);
+        std::fs::write(source.path().join("readme.txt"), "nope").expect("write txt");
+        let nested = source.path().join("nested");
+        std::fs::create_dir(&nested).expect("create nested");
+        write_wav(&nested.join("a airhorn.wav"), 800);
+
+        let paths = vec![source.path().to_string_lossy().into_owned()];
+        let result = import_files(&paths, dest.path(), 0);
+
+        let names: Vec<&str> = result.added.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["b loop", "a airhorn"]);
+        assert!(
+            result.rejected.is_empty(),
+            "junk inside a folder is skipped silently"
+        );
+        assert!(dest.path().join(&result.added[0].file).exists());
     }
 
     #[test]
